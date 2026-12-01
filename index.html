@@ -516,6 +516,7 @@
               <div class="title-char"><canvas id="npcCanvas" width="12" height="16"></canvas><span>PROF. SAKURA</span></div>
             </div>
             <p>Roam a whole world on foot — 50 cities to explore, people to learn words from in every city, and 5 bosses waiting in each one. Clear the 10 N5 cities in the north, then head south through the 10 N4 cities, the 10 N3 cities and the 10 N2 cities to the 10 N1 cities at the far south to master JLPT N5 + N4 + N3 + N2 + N1!</p>
+            <p>Wild yōkai hide in the grass and ambush you as you roam — and every battle runs on spaced repetition (SRS): words you miss come back quickly, words you nail come back later and later, until they're mastered.</p>
             <p id="titleWordCount">50 CITIES · 250 BOSSES · JLPT N5 + N4 + N3 + N2 + N1 · WORDS</p>
             <div class="press-start">PRESS START</div>
           </div>
@@ -531,7 +532,7 @@
           <div class="map-view" id="mapOverlay" aria-label="Roaming world">
             <div class="map-head">
               <div class="mtitle"><span class="jp">せかい</span> NIHONGO LAND</div>
-              <div class="mprog">BOSSES <b id="mapProg">0 / 250</b> · WORDS <b id="mapWords">0</b><br />SCORE <span id="mapScore">0</span></div>
+              <div class="mprog">BOSSES <b id="mapProg">0 / 250</b> · WORDS <b id="mapWords">0</b><br />SRS DUE <b id="mapDue">0</b> · MASTERED <b id="mapMastered">0</b><br />SCORE <span id="mapScore">0</span></div>
             </div>
             <div class="map-field" id="mapField">
               <canvas id="worldCanvas" width="176" height="144" aria-label="A pixel world to walk around: grove, river, hills, mountain and dragon peak"></canvas>
@@ -539,7 +540,7 @@
             <div class="map-info">
               <div class="mi-name"><span id="mapLocName">HIKARI VILLAGE</span><span class="jp" id="mapBossLine"></span></div>
               <div class="mi-desc" id="mapDesc"></div>
-              <div class="mi-hint" id="mapHint"><b>D-PAD</b> WALK &nbsp;·&nbsp; <b>A</b> TALK / INTERACT &nbsp;·&nbsp; FIND EACH BOSS IN ITS HOME AREA</div>
+              <div class="mi-hint" id="mapHint"><b>D-PAD</b> WALK &nbsp;·&nbsp; <b>A</b> TALK / INTERACT &nbsp;·&nbsp; <b>GRASS &amp; FLOWERS</b> HIDE WILD YŌKAI — THEY CARRY YOUR DUE SRS WORDS &nbsp;·&nbsp; IN A WILD BATTLE, <b>B</b> RUNS</div>
             </div>
           </div>
         </div>
@@ -566,7 +567,7 @@
           <div class="ss-btn"><button id="btnStart" aria-label="Start button"></button><label>START</label></div>
         </div>
         <div class="pad-badge" id="padBadge">CONTROLLER CONNECTED — ROTATE TO LANDSCAPE FOR FULL-SCREEN MODE</div>
-        <div class="ctrl-help"><b>D-PAD</b> MOVE / CHOOSE &nbsp;·&nbsp; <b>A</b> CONFIRM / BATTLE &nbsp;·&nbsp; <b>B</b> POTION<br />KEYBOARD: ARROWS + Z (A) · X (B) · ENTER (START)</div>
+        <div class="ctrl-help"><b>D-PAD</b> MOVE / CHOOSE &nbsp;·&nbsp; <b>A</b> CONFIRM / BATTLE &nbsp;·&nbsp; <b>B</b> POTION (RUN IN A WILD BATTLE)<br />KEYBOARD: ARROWS + Z (A) · X (B) · ENTER (START)</div>
         <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
       </div>
     </div>
@@ -1182,13 +1183,81 @@
     });
     var LOCATIONS = BOSSES.map(function(b){ return { place:CITIES[b.city].name, desc:CITIES[b.city].desc }; });
     function bossThemeLabel(boss){ return "JLPT " + boss.level + " · " + CITIES[boss.city].name + " — " + CITIES[boss.city].theme; }
-    function buildBossItem(boss){
-      var bank = BANKS[LEVEL_NAMES.indexOf(boss.level)] || VOCAB;
-      var pool = bank.slice(boss.sliceStart, boss.sliceEnd);
-      if (!pool.length) pool = bank;
-      var v = pool[Math.floor(Math.random() * pool.length)];
-      var others = [];
-      var guard = 0;
+
+    /* ================= SRS (SPACED REPETITION) ================= */
+    /* Every word in every bank is an SRS card, keyed "bankIndex:wordIndex".
+       The SRS clock counts questions answered this run, and a card's interval
+       is measured in questions (SM-2 style): answer right and the gap before
+       the word returns grows (x ease); answer wrong and it comes back almost
+       at once with a slightly lower ease. Boss fights AND wild encounters
+       both draw due cards first, so missed words keep ambushing you on the
+       road until they stick. A card counts as MASTERED at interval >= 30. */
+    function srsKey(bi, wi){ return bi + ":" + wi; }
+    function srsCard(bi, wi){
+      var k = srsKey(bi, wi);
+      if (!S.srs[k]) S.srs[k] = { r:0, e:2.5, iv:0, due:0, seen:0, lapses:0 };
+      return S.srs[k];
+    }
+    function srsGrade(bi, wi, correct){
+      var c = srsCard(bi, wi);
+      c.seen++;
+      if (correct){
+        c.r++;
+        if (c.r === 1) c.iv = 2;
+        else if (c.r === 2) c.iv = 6;
+        else c.iv = Math.max(6, Math.round(c.iv * c.e));
+        c.due = S.srsClock + c.iv;
+      } else {
+        c.r = 0; c.lapses++;
+        c.e = Math.max(1.3, Math.round((c.e - 0.2) * 100) / 100);
+        c.iv = 1; c.due = S.srsClock + 1;
+      }
+    }
+    function srsDueList(bi){
+      var bank = BANKS[bi], out = [];
+      for (var wi = 0; wi < bank.length; wi++){
+        var c = S.srs[srsKey(bi, wi)];
+        if (c && c.seen > 0 && c.due <= S.srsClock) out.push(wi);
+      }
+      out.sort(function(a, b){ return S.srs[srsKey(bi, a)].due - S.srs[srsKey(bi, b)].due; });
+      return out;
+    }
+    function srsNewList(bi){
+      var bank = BANKS[bi], out = [];
+      for (var wi = 0; wi < bank.length; wi++){ if (!S.srs[srsKey(bi, wi)]) out.push(wi); }
+      return out;
+    }
+    function srsDueCount(){
+      var n = 0;
+      for (var k in S.srs){ var c = S.srs[k]; if (c.seen > 0 && c.due <= S.srsClock) n++; }
+      return n;
+    }
+    function srsMasteredCount(){
+      var n = 0;
+      for (var k in S.srs){ if (S.srs[k].iv >= 30) n++; }
+      return n;
+    }
+    /* A word a villager just taught enters the SRS as a fresh card whose
+       first review comes due a few questions later. */
+    function srsSeedWord(jp){
+      for (var bi = 0; bi < BANKS.length; bi++){
+        var bank = BANKS[bi];
+        for (var wi = 0; wi < bank.length; wi++){
+          if (bank[wi].jp === jp){
+            if (!S.srs[srsKey(bi, wi)]){
+              var c = srsCard(bi, wi);
+              c.seen = 1; c.due = S.srsClock + 3;
+            }
+            return;
+          }
+        }
+      }
+    }
+    /* Build one multiple-choice question for bank word (bi, wi); tag says
+       why the SRS picked it ("SRS REVIEW", "NEW WORD", ...). */
+    function makeItem(bi, wi, tag){
+      var bank = BANKS[bi], v = bank[wi];
+      var others = [], guard = 0;
       while (others.length < 3 && guard++ < 60){
         var cand = bank[Math.floor(Math.random() * bank.length)];
         if (cand.en !== v.en && cand.jp !== v.jp && others.indexOf(cand) < 0) others.push(cand);
@@ -1196,10 +1265,134 @@
       var enToJp = Math.random() < 0.28;
       if (enToJp){
         return { q:v.en, px:true, romaji:"Choose the Japanese word", choices:[v.jp].concat(others.map(function(o){ return o.jp; })), a:0,
-          ex:v.jp + " (" + v.romaji + ") means \u201C" + v.en + "\u201D." };
+          ex:v.jp + " (" + v.romaji + ") means \u201C" + v.en + "\u201D.", bi:bi, wi:wi, tag:tag };
       }
       return { q:v.jp, romaji:v.romaji, choices:[v.en].concat(others.map(function(o){ return o.en; })), a:0,
-        ex:v.jp + " (" + v.romaji + ") means \u201C" + v.en + "\u201D." };
+        ex:v.jp + " (" + v.romaji + ") means \u201C" + v.en + "\u201D.", bi:bi, wi:wi, tag:tag };
+    }
+    function buildBossItem(boss){
+      var bi = LEVEL_NAMES.indexOf(boss.level);
+      if (bi < 0) bi = 0;
+      /* SRS first: a due card inside this boss's own slice, then a new word
+         from the slice, then any due card in the bank; the old random pick
+         from the slice is only the fallback. */
+      var due = srsDueList(bi).filter(function(wi){ return wi >= boss.sliceStart && wi < boss.sliceEnd; });
+      if (due.length) return makeItem(bi, due[0], "SRS REVIEW");
+      var fresh = srsNewList(bi).filter(function(wi){ return wi >= boss.sliceStart && wi < boss.sliceEnd; });
+      if (fresh.length) return makeItem(bi, fresh[Math.floor(Math.random() * fresh.length)], "NEW WORD");
+      var dueBank = srsDueList(bi);
+      if (dueBank.length) return makeItem(bi, dueBank[0], "SRS REVIEW");
+      var poolLen = Math.max(1, boss.sliceEnd - boss.sliceStart);
+      return makeItem(bi, boss.sliceStart + Math.floor(Math.random() * poolLen), "");
+    }
+    /* Wild-encounter question, straight off the SRS queue for the foe's
+       level bank: most-overdue due card first; if nothing is due, teach the
+       next new word in bank order; then due cards from earlier levels;
+       last resort, whichever seen card comes due soonest. */
+    function buildWildItem(foe){
+      var bi = foe.bank;
+      var due = srsDueList(bi);
+      if (due.length) return makeItem(bi, due[0], "SRS REVIEW — DUE NOW");
+      var fresh = srsNewList(bi);
+      if (fresh.length) return makeItem(bi, fresh[0], "NEW WORD");
+      for (var b = bi - 1; b >= 0; b--){
+        var d2 = srsDueList(b);
+        if (d2.length) return makeItem(b, d2[0], "SRS REVIEW — JLPT " + LEVEL_NAMES[b]);
+      }
+      var best = null, bestDue = Infinity;
+      for (var k in S.srs){
+        var c = S.srs[k];
+        if (c.seen > 0 && c.due < bestDue){ bestDue = c.due; best = k; }
+      }
+      if (best){ var p = best.split(":"); return makeItem(+p[0], +p[1], "SRS REVIEW"); }
+      return makeItem(bi, 0, "NEW WORD");
+    }
+
+    /* ================= WILD ENCOUNTERS ================= */
+    var WILD_DEFS = [
+      { key:"tanuki", name:"WILD TANUKI", jp:"たぬき" },
+      { key:"kappa", name:"WILD KAPPA", jp:"かっぱ" },
+      { key:"kitsune", name:"WILD KITSUNE", jp:"きつね" },
+      { key:"oni", name:"WILD ONI", jp:"おに" },
+      { key:"ryu", name:"WILD RYŪ", jp:"りゅう" }
+    ];
+    function curFoe(){ return S.wildBattle ? S.wild : BOSSES[S.bossIdx]; }
+    function areaBankIdx(){
+      var z = zoneAt(S.px, S.py);
+      for (var i = 0; i < CITIES.length; i++) if (CITIES[i].name === z.place) return Math.floor(i / 10);
+      /* on the open road: the level of the furthest boss you have unlocked */
+      return Math.floor(Math.min(BOSSES.length - 1, S.unlocked) / 50);
+    }
+    /* Rolled on every step in the overworld: long grass, flower fields and
+       rocky ground can hide a wild yōkai; roads and plazas are safe. A few
+       grace steps after arriving anywhere or after any battle. */
+    function maybeEncounter(){
+      if (S.phase !== "world" || S.wildBattle) return;
+      S.steps++;
+      if (S.steps < 6) return;
+      var t = tileAt(S.px, S.py);
+      var chance = t === "f" ? 0.20 : t === "." ? 0.15 : t === "r" ? 0.10 : 0;
+      if (!chance || Math.random() >= chance) return;
+      startWildBattle();
+    }
+    function startWildBattle(){
+      var bi = areaBankIdx();
+      var def = WILD_DEFS[Math.floor(Math.random() * WILD_DEFS.length)];
+      S.wild = { key:def.key, name:def.name, jp:def.jp, bank:bi,
+        lv: 5 + bi * 50 + Math.floor(Math.random() * 40),
+        hits: 3 + bi, atk: 6 + bi * 3 + Math.floor(Math.random() * 4),
+        intro: "" };
+      S.wild.intro = def.name + " (" + def.jp + ") leaps out of the wilds! It fights with words straight off your SRS list — reviews that are due, plus new JLPT " + LEVEL_NAMES[bi] + " words. " + S.wild.hits + " hits to drive it off. Press B during a question to run away!";
+      S.wildBattle = true;
+      S.bossMaxHits = S.wild.hits; S.bossHits = S.wild.hits;
+      el.map.classList.remove("show");
+      drawSprite($("bossCanvas"), SPRITES[def.key].map, SPRITES[def.key].pal);
+      el.bossSprite.classList.remove("faint","hit");
+      el.bossSprite.classList.add("enter");
+      setTimeout(function(){ el.bossSprite.classList.remove("enter"); }, 500);
+      sfx("hurt");
+      renderHud();
+      speakWord(def.jp);
+      typeText(S.wild.intro, askQuestion);
+    }
+    function defeatWild(leveled){
+      var foe = S.wild;
+      sfx("win");
+      el.bossSprite.classList.add("faint");
+      S.score += 60; S.wildWins++;
+      S.steps = 0; S.wildBattle = false; S.wild = null;
+      var drop = S.potions < 3 && Math.random() < 0.25;
+      if (drop) S.potions++;
+      renderHud();
+      typeText(foe.name + " was driven off! +60 pts." + (drop ? " It dropped a potion!" : "") + " Your SRS queue: " + srsDueCount() + " word(s) still due for review.", showMap);
+    }
+    function tryFlee(){
+      if (!S.wildBattle || S.phase !== "question") return;
+      S.phase = "feedback";
+      el.answers.classList.remove("show"); document.body.classList.remove("has-answers");
+      var foe = S.wild;
+      if (Math.random() < 0.7){
+        S.steps = 0; S.wildBattle = false; S.wild = null;
+        sfx("select");
+        typeText("You ran away from " + foe.name + "! The words it carried stay on your SRS list — due words will find you again.", showMap);
+      } else {
+        el.bossSprite.classList.add("lunge-l"); sfx("hurt");
+        setTimeout(function(){
+          el.bossSprite.classList.remove("lunge-l");
+          el.playerSprite.classList.add("hit"); shake();
+          S.playerHp -= foe.atk; S.streak = 0;
+          dmgFloat("player", "-" + foe.atk + " HP", "");
+          setTimeout(function(){ el.playerSprite.classList.remove("hit"); }, 450);
+          renderHud();
+          if (S.playerHp <= 0){ S.playerHp = 0; renderHud(); typeText("Couldn't get away — and that last hit was too much!", gameOver); }
+          else typeText("Couldn't get away! " + foe.name + " hits you for " + foe.atk + " HP!", askQuestion);
+        }, 200);
+      }
+    }
+    function pressB(){
+      audio();
+      if (S.wildBattle && S.phase === "question"){ tryFlee(); return; }
+      usePotion();
     }
 
 
@@ -1321,6 +1514,7 @@
         playerHp:100, playerMaxHp:100, playerLv:1, xp:0, xpNext:30,
         potions:3, score:0, streak:0, bestStreak:0,
         sel:0, current:null, usedCats:{}, romaji:true,
+        srs:{}, srsClock:0, wildBattle:false, wild:null, steps:0, wildWins:0,
         pending:null, typing:false, typeTimer:null, fullText:""
       };
     }
@@ -1339,7 +1533,7 @@
       endTitle:$("endTitle"), endText:$("endText"), endScore:$("endScore"), endRank:$("endRank"),
       bossPips:$("bossPips"),
       map:$("mapOverlay"), worldCanvas:$("worldCanvas"),
-      mapProg:$("mapProg"), mapScore:$("mapScore"), mapWords:$("mapWords"), mapHint:$("mapHint"),
+      mapProg:$("mapProg"), mapScore:$("mapScore"), mapWords:$("mapWords"), mapDue:$("mapDue"), mapMastered:$("mapMastered"), mapHint:$("mapHint"),
       mapLocName:$("mapLocName"), mapBossLine:$("mapBossLine"), mapDesc:$("mapDesc")
     };
     drawSprite($("playerCanvas"), PLAYER_MAP, PLAYER_PAL);
@@ -1361,8 +1555,9 @@
       el.potionCount.textContent = S.potions;
       el.scoreVal.textContent = S.score;
       el.romajiState.textContent = S.romaji ? "ON" : "OFF";
-      var boss = BOSSES[S.bossIdx];
+      var boss = curFoe();
       if (boss){ el.bossName.textContent = boss.name; el.bossLv.textContent = "Lv" + boss.lv; }
+      if (S.wildBattle){ el.bossPips.innerHTML = ""; return; }
       var cityStart = (BOSSES[S.bossIdx] ? BOSSES[S.bossIdx].city : 0) * 5;
       el.bossPips.innerHTML = BOSSES.slice(cityStart, cityStart + 5).map(function(_,k){
         var i = cityStart + k;
@@ -1402,8 +1597,8 @@
     /* ================= QUESTIONS ================= */
     function shuffled(arr){ var a = arr.slice(); for (var i=a.length-1;i>0;i--){ var j = Math.floor(Math.random()*(i+1)); var t=a[i]; a[i]=a[j]; a[j]=t; } return a; }
     function askQuestion(){
-      var boss = BOSSES[S.bossIdx];
-      var item = buildBossItem(boss);
+      var foe = curFoe();
+      var item = S.wildBattle ? buildWildItem(foe) : buildBossItem(foe);
       /* shuffle choice order, track correct */
       var order = shuffled(item.choices.map(function(_,i){ return i; }));
       S.current = {
@@ -1414,7 +1609,9 @@
       S.sel = 0; S.phase = "question";
       el.dialogueText.style.display = "none"; el.nextArrow.style.display = "none";
       el.qBlock.style.display = "block";
-      el.qCat.textContent = bossThemeLabel(boss) + " — WHAT IS THIS?";
+      el.qCat.textContent = S.wildBattle
+        ? foe.name + " · JLPT " + LEVEL_NAMES[foe.bank] + " · " + item.tag + " — WHAT IS THIS? (B = RUN)"
+        : bossThemeLabel(foe) + " — WHAT IS THIS?";
       el.qText.className = "q-text" + (item.q.length > 6 ? " long" : "");
       el.qText.innerHTML = "";
       var span = document.createElement("span"); span.textContent = item.q; el.qText.appendChild(span);
@@ -1465,6 +1662,9 @@
       btns[cur.correct].classList.add("right");
       var correct = S.sel === cur.correct;
       if (!correct) btns[S.sel].classList.add("wrong");
+      /* every answered question advances the SRS clock and grades its card */
+      S.srsClock++;
+      if (cur.item && typeof cur.item.bi === "number") srsGrade(cur.item.bi, cur.item.wi, correct);
       setTimeout(function(){
         el.answers.classList.remove("show"); document.body.classList.remove("has-answers");
         if (correct) playerAttack(cur); else bossAttack(cur);
@@ -1479,14 +1679,15 @@
         S.bossHits -= crit ? 2 : 1;
         dmgFloat("boss", crit ? "CRITICAL!" : "-1 HIT", crit ? "crit" : "");
         S.streak++; S.bestStreak = Math.max(S.bestStreak, S.streak);
-        var gained = 12 + S.bossIdx * 2;
+        var gained = S.wildBattle ? 10 + S.wild.bank * 4 : 12 + S.bossIdx * 2;
         S.xp += gained; S.score += 100 + S.streak * 10 + (crit ? 50 : 0);
         setTimeout(function(){ el.bossSprite.classList.remove("hit"); }, 450);
         renderHud();
         var leveled = false;
         while (S.xp >= S.xpNext){ S.xp -= S.xpNext; S.playerLv++; S.xpNext = Math.round(S.xpNext * 1.5); S.playerMaxHp += 10; S.playerHp = Math.min(S.playerMaxHp, S.playerHp + 25); leveled = true; }
         if (S.bossHits <= 0){
-          typeText("Correct! " + cur.item.ex + " — and that's the finishing blow!", function(){ defeatBoss(leveled); });
+          if (S.wildBattle) typeText("Correct! " + cur.item.ex + " — and that's the last hit!", function(){ defeatWild(leveled); });
+          else typeText("Correct! " + cur.item.ex + " — and that's the finishing blow!", function(){ defeatBoss(leveled); });
         } else if (leveled){
           sfx("level");
           typeText("Correct! " + cur.item.ex + " LEVEL UP! You are now Lv" + S.playerLv + " and recovered HP!", askQuestion);
@@ -1497,7 +1698,7 @@
       }, 200);
     }
     function bossAttack(cur){
-      var boss = BOSSES[S.bossIdx];
+      var boss = curFoe();
       el.bossSprite.classList.add("lunge-l"); sfx("hurt");
       setTimeout(function(){
         el.bossSprite.classList.remove("lunge-l");
@@ -1658,6 +1859,7 @@
     function onArrive(){
       var z = zoneAt(S.px, S.py);
       if (z.place !== S.zone){ S.zone = z.place; renderWorldBar(); }
+      maybeEncounter();
     }
     function facingTile(){
       var d = null;
@@ -1692,6 +1894,7 @@
         speakWord(npc.word);
         if (first){
           S.learned[npc.word] = true; S.score += 30; S.xp += 6; sfx("select");
+          srsSeedWord(npc.word); /* taught words join the SRS: first review due soon */
           while (S.xp >= S.xpNext){ S.xp -= S.xpNext; S.playerLv++; S.xpNext = Math.round(S.xpNext * 1.5); S.playerMaxHp += 10; S.playerHp = Math.min(S.playerMaxHp, S.playerHp + 25); }
           renderWorldBar(); renderHud();
         }
@@ -1733,17 +1936,20 @@
       el.mapProg.textContent = done + " / " + BOSSES.length;
       el.mapScore.textContent = S.score;
       el.mapWords.textContent = Object.keys(S.learned).length + " / " + NPCS.length;
+      el.mapDue.textContent = srsDueCount();
+      el.mapMastered.textContent = srsMasteredCount();
       if (S.phase === "worldTalk") return;
       var z = zoneAt(S.px, S.py);
       S.zone = z.place;
       el.mapLocName.textContent = z.place;
       var next = BOSSES[S.unlocked];
       el.mapBossLine.textContent = S.cleared.every(Boolean) ? "ALL BOSSES CLEAR!" : "NEXT: " + next.jp + " " + next.name + " — " + LOCATIONS[S.unlocked].place;
-      el.mapDesc.textContent = z.desc + " Walk with the D-pad, talk to people with A to learn words, and challenge the boss at the red gate.";
+      el.mapDesc.textContent = z.desc + " Walk with the D-pad, talk to people with A to learn words, and challenge the boss at the red gate." + (srsDueCount() > 0 ? " " + srsDueCount() + " word(s) are DUE for review — wild yōkai in the grass and flowers carry them!" : "");
       renderHud();
     }
     function showMap(){
       S.phase = "world";
+      S.steps = 0; /* grace steps before a wild yōkai can strike again */
       el.title.classList.remove("show"); el.end.classList.remove("show");
       el.answers.classList.remove("show"); document.body.classList.remove("has-answers");
       el.map.classList.add("show");
@@ -1836,6 +2042,7 @@
 
     /* ================= FLOW ================= */
     function startBoss(idx){
+      S.wildBattle = false; S.wild = null;
       S.bossIdx = idx;
       var boss = BOSSES[idx];
       S.bossMaxHits = boss.hits; S.bossHits = boss.hits;
@@ -1874,7 +2081,7 @@
     function gameOver(){
       sfx("lose");
       el.playerSprite.classList.add("faint");
-      showEnd("GAME OVER", "You fainted against " + BOSSES[S.bossIdx].name + ". Best streak: " + S.bestStreak + " in a row. Every master was once a beginner — もういちど (one more time)!",
+      showEnd("GAME OVER", "You fainted against " + curFoe().name + ". Best streak: " + S.bestStreak + " in a row. Your SRS list holds " + srsMasteredCount() + " mastered word(s), with " + srsDueCount() + " still due for review. Every master was once a beginner — もういちど (one more time)!",
         "RANK: " + (S.score >= 800 ? "がんばった！" : "あきらめないで！"));
     }
     function victory(){
@@ -1928,7 +2135,7 @@
       b.addEventListener("click", function(e){ e.preventDefault(); });
     }
     bindHold("btnA", pressA);
-    bindHold("btnB", function(){ audio(); usePotion(); });
+    bindHold("btnB", pressB);
     bindHold("btnStart", pressStart);
     bindHold("btnSelect", pressSelect);
     document.querySelectorAll(".dpad button").forEach(function(b){
@@ -1952,7 +2159,7 @@
       else if (k === "ArrowRight" || k === "d" || k === "D"){ moveSel("right"); e.preventDefault(); }
       else if (k === "z" || k === "Z" || k === " "){ pressA(); e.preventDefault(); }
       else if (k === "Enter"){ pressStart(); e.preventDefault(); }
-      else if (k === "x" || k === "X"){ audio(); usePotion(); }
+      else if (k === "x" || k === "X"){ pressB(); }
       else if (k === "Shift"){ pressSelect(); }
     });
 
@@ -1995,7 +2202,7 @@
           else if (gp.buttons[13] && gp.buttons[13].pressed){ moveSel("down"); padAxisReady = now + 180; }
         }
         if (edge(0)) pressA();
-        if (edge(1)) { audio(); usePotion(); }
+        if (edge(1)) pressB();
         if (edge(9)) pressStart();
         if (edge(8)) pressSelect();
         /* left stick works as a D-pad too, with a repeat delay */
